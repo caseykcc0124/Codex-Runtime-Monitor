@@ -443,8 +443,8 @@ class Monitor:
             self.otel_received += len(rows)
         return len(rows)
 
-def serve(monitor, port):
-    html = Path(__file__).with_name("dashboard.html").read_bytes()
+def make_server(monitor, port, web=True):
+    html = Path(__file__).with_name("dashboard.html").read_bytes() if web else None
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -465,6 +465,9 @@ def serve(monitor, port):
         def do_GET(self):
             if not self.allowed():
                 self.send_error(403)
+                return
+            if not web:
+                self.send_error(404)
                 return
             if self.path == "/":
                 self.send_data(200, html, "text/html; charset=utf-8")
@@ -507,7 +510,10 @@ def serve(monitor, port):
             except Exception:
                 # Do not emit request content or exception messages.
                 self.send_error(400, "Invalid OTLP request")
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+def serve(monitor, port):
+    server = make_server(monitor, port)
     threading.Thread(target=monitor.run, daemon=True).start()
     print(f"Codex Runtime Monitor: http://127.0.0.1:{port}", flush=True)
     try:
@@ -522,10 +528,31 @@ def main():
     parser.add_argument("--home", type=Path, default=Path(os.environ.get("CODEX_HOME") or Path.home()/".codex"))
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--sessions", type=int, default=50)
+    parser.add_argument("--cli", action="store_true", help="terminal UI, no browser or HTTP server by default")
+    parser.add_argument("--otel", action="store_true", help="enable loopback OTLP receiver in CLI mode")
+    parser.add_argument("--interval", type=float, default=1.0, help="CLI refresh seconds")
+    parser.add_argument("--session", help="unique session ID prefix to display")
+    parser.add_argument("--once", action="store_true", help="CLI single snapshot")
+    parser.add_argument("--stream", action="store_true", help="CLI append-only output, no screen clearing")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535 or not 1 <= args.sessions <= 500:
         parser.error("port 1..65535, sessions 1..500")
-    serve(Monitor(args.home, args.sessions), args.port)
+    if not math.isfinite(args.interval) or not 0.2 <= args.interval <= 3600:
+        parser.error("interval must be 0.2..3600 seconds")
+    monitor = Monitor(args.home, args.sessions)
+    if args.cli or args.once or args.stream:
+        from terminal_ui import run_cli
+        server = make_server(monitor, args.port, web=False) if args.otel else None
+        if server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            run_cli(monitor, args.interval, args.session, args.once, args.stream, args.otel)
+        finally:
+            if server:
+                server.shutdown()
+                server.server_close()
+    else:
+        serve(monitor, args.port)
 
 if __name__ == "__main__":
     main()

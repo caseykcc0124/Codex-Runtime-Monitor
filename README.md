@@ -2,7 +2,7 @@
 
 Windows 本機的 Codex CLI Runtime Observability 工具。
 
-> 專案狀態：v0.1 首版實作。以下保留原始規格；實際能力與限制以末尾的使用方式及實作狀態為準。
+> 專案狀態：v0.2：支援 CLI 與 Web 模式。以下保留原始規格；實際能力與限制以末尾的使用方式及實作狀態為準。
 
 ## 目標
 
@@ -119,3 +119,32 @@ Windows PowerShell，Python 3.10 以上：
 - Token 顯示累計快照及最近上報時間，cached input 與 reasoning 為子集合，不重複加總。首版尚未提供跨 Session Token 趨勢圖、持久化統計或自動 benchmark。
 - 資料只在記憶體保留，關閉即清除監控快照；原始 Codex 日誌不修改。HTTP 僅綁定 loopback 並限制 Host/Origin，無外部資源或模型請求。
 - 測試 fixture 為合成資料，僅用於單元測試；Dashboard 不含示範數據。GitHub Actions 提供 Windows / Linux、Python 3.10 / 3.12 的測試矩陣。仍需 Windows 上真實 Codex session 的端到端驗證。
+
+
+## v0.2 CLI 模式（不需要瀏覽器）
+
+在另一個 PowerShell 視窗，原本的 Codex 不用重啟：
+
+    git pull
+    .\monitor.ps1 -Cli
+
+預設每秒更新，Ctrl+C 結束。CLI 預設不建立 HTTP server、不開啟瀏覽器；使用相同 Session JSONL / ProcessSampler。Windows Terminal 支援原地刷新；不支援 ANSI 或輸出被重新導向時採逐筆輸出。終端機空間不足時截斷畫面，可放大視窗或使用 -Stream。
+
+    .\monitor.ps1 -Cli -Interval 2
+    .\monitor.ps1 -Cli -Session 019abc
+    .\monitor.ps1 -Cli -Once
+    .\monitor.ps1 -Cli -Stream
+    .\monitor.ps1 -Cli -Otel -Port 8765
+
+-Session 接受唯一的 Session ID 前綴，未指定時優先顯示近期有開啟回合的 session。程序樹與 session 分開列出；不要把 PID 的 CPU 強制歸因給選取的 session。
+-Once 僅取樣一次，第一次 CPU 差值通常不可用；-Stream 不清畫面，適合重新導向檔案，但請留意本機資訊保護。
+-Otel 啟用僅限 loopback 的 OTLP logs receiver，沒有 Web Dashboard；請搭配前述 Codex OTLP 設定。已經有 Web monitor 使用同一 port 時請先停止它，或改用另一 port 並同步修改 Codex exporter。
+不加 -Cli 仍為原本 Web 模式。
+
+亦可直接執行：
+
+    python monitor.py --cli
+    python monitor.py --cli --otel
+    python monitor.py --cli --once
+
+CLI 新增終端格式化、session 選擇、OTLP 分組與空資料測試。實機 Windows Terminal / Codex 驗證尚待確認。
