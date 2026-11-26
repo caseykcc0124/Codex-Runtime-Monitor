@@ -1,0 +1,2 @@
+psutil>=5.9,<8
+opentelemetry-proto>=1.27,<2

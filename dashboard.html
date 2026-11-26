@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex Runtime Monitor</title>
+<style>
+:root{color-scheme:dark;font:15px system-ui,sans-serif;background:#10151c;color:#e4eaf2}
+body{max-width:1200px;margin:24px auto;padding:0 18px}h1{margin-bottom:4px;font-size:28px}h2{font-size:19px}h3{font-size:16px}
+p,small{color:#aab9ca}section,article{background:#18222e;border:1px solid #2c3b4b;border-radius:12px;padding:16px;margin:12px 0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px}
+.metric{background:#101822;border-radius:8px;padding:12px}.metric strong{display:block;font-size:23px;margin-top:5px;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px;border-bottom:1px solid #2c3b4b;overflow-wrap:anywhere}
+.scroll{overflow-x:auto}select{max-width:100%;padding:8px;background:#101822;color:#fff;border:1px solid #45576b;border-radius:6px}
+.track{display:flex;min-height:22px;background:#101822;border-radius:5px;overflow:hidden;margin:12px 0}.track span{min-width:0}
+.legend{display:flex;flex-wrap:wrap;gap:8px 16px}.dot{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+.warn{color:#e8b765}.ok{color:#74d5b2}.mono{font:13px ui-monospace,monospace}button{background:#233548;color:#fff;border:1px solid #45576b;padding:6px 12px;border-radius:6px}details{margin-top:10px}
+</style>
+<h1>Codex Runtime Monitor</h1><p>Local session events · Process tree · Optional OTLP logs</p>
+<p id="status" role="status">Connecting…</p>
+<section><h2>本機 Codex 程序樹</h2><p>CPU 100% = 一個邏輯核心；RAM 為 RSS 加總。未確認的程序與 Session 不強制配對。</p><div id="processes"></div></section>
+<section><h2>Session 活動</h2><label for="sessions">選擇 Session（包含近期歷史紀錄）</label> <select id="sessions"></select><div id="session"></div></section>
+<section><h2>API / Tool 遙測</h2><p>OTLP 完成事件的耗時，不等同純模型推理。不同事件可能重疊，不能相加當總耗時。未提供 Session ID 的事件保留為 unassigned。</p><div id="otel"></div></section>
+<section><h2>Runtime Log</h2><p>只顯示允許的事件類型，不顯示原始 Log 或命令。</p><div id="logs"></div></section>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const colors={'API Waiting (estimated)':'#5e9de8','Local Execution':'#43c5a1','Tool Waiting':'#ba9be9','Agent Coordination':'#e6ac62','Context Compaction':'#f48ca2','Blocked':'#ee6b63','Unknown':'#788797','Idle':'#3f4b59'};
+const fmt=n=>n==null?'N/A':Number(n).toLocaleString('en-US',{maximumFractionDigits:1});
+const sec=n=>n==null?'N/A':fmt(n)+' s';
+const bytes=n=>n==null?'N/A':fmt(n/1048576)+' MB';
+const clock=t=>t?new Date(t*1000).toLocaleTimeString():'N/A';
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+function table(headers,rows){const wrapper=el('div',undefined,'scroll'),t=el('table'),h=el('tr');headers.forEach(v=>h.append(el('th',v)));t.append(h);rows.forEach(row=>{const tr=el('tr');row.forEach(v=>tr.append(el('td',String(v??'N/A'))));t.append(tr)});wrapper.append(t);return wrapper}
+function cards(values){const d=el('div',undefined,'cards');values.forEach(([name,value])=>{const c=el('div',undefined,'metric');c.append(el('small',name),el('strong',String(value)));d.append(c)});return d}
+function graph(rows){const track=el('div',undefined,'track');rows.forEach(r=>{const d=el('span');d.style.flexGrow=String(Math.max(0,r.end-r.start));d.style.flexBasis='0';d.style.background=colors[r.state]||colors.Unknown;d.title=r.state+' '+sec(r.end-r.start);track.append(d)});return track}
+let data={},selected='';
+function drawSession(){const s=(data.sessions||[]).find(x=>x.id===selected),d=$('session');d.replaceChildren();if(!s){d.append(el('p','尚未找到 Session。請啟動 Codex 或確認 CODEX_HOME。'));return}
+const tokens=s.tokens||{},r=s.ratios||{},tool=(r['Local Execution']||0)+(r['Tool Waiting']||0);
+const api=r['API Waiting (estimated)'];
+d.append(el('p','Last recorded: '+s.last_state+' · model: '+(s.model||'N/A')+' · '+s.id,'mono'));
+if(s.event_age_s>120||s.backlog_bytes>0)d.append(el('p','事件過舊或尚在讀取歷史資料，現在的活動無法確認。','warn'));
+if(s.turn_open&&s.event_age_s>30)d.append(el('p','超過 30 秒未有新事件，可能是長時間工作或阻塞，不能單靠此訊號判定。','warn'));
+d.append(cards([['Recorded state',s.state],['Last event age',sec(s.event_age_s)],['Session span',s.first&&s.last?sec(s.last-s.first):'N/A'],['API ratio (estimated)',api==null?'N/A':fmt(api)+'%'],['Tool ratio',Object.keys(r).length?fmt(tool)+'%':'N/A'],['Repeated calls',fmt(s.repeats)],['Repeated tests',fmt(s.repeat_tests)],['Compaction markers',fmt(s.compactions)],['Input',fmt(tokens.input_tokens)],['Cached input (subset)',fmt(tokens.cached_input_tokens)],['Output',fmt(tokens.output_tokens)],['Reasoning (subset)',fmt(tokens.reasoning_output_tokens)],['Total reported',fmt(tokens.total_tokens)],['Last token report',clock(s.last_token)],['Read backlog',bytes(s.backlog_bytes)],['Read errors',fmt(s.parse_errors)]]));
+d.append(el('h3','時間分布（互斥狀態，排除 Idle）'));
+const legend=el('div',undefined,'legend');Object.entries(colors).forEach(([k,c])=>{const item=el('span'),dot=el('i',undefined,'dot');dot.style.background=c;item.append(dot,document.createTextNode(k+' '+(r[k]==null?'':fmt(r[k])+'%')));legend.append(item)});d.append(legend,graph(s.timeline||[]));
+d.append(el('small','最近 200 個狀態區段；平行工具依固定優先級顯示，不重複計入。等待區間為推估，未完成區段最多外推 120 秒。'));
+d.append(el('h3','工具事件數（來源類型可能重疊，不合計）'),table(['類型','次數'],Object.entries(s.calls||{})));
+d.append(el('h3','最近狀態與事件'),table(['時間','事件'],(s.events||[]).slice().reverse().map(e=>[clock(e.time),e.event])));
+}
+function draw(){const now=data.now;$('status').textContent=now?'Updated '+clock(now)+' · '+(data.sessions||[]).length+' sessions · '+(data.otel_received||0)+' accepted OTLP events':'Scanning…';$('status').className='ok';
+const p=$('processes');p.replaceChildren();const rows=data.processes||[];p.append(rows.length?table(['PID','CPU','RAM','Read / s','Write / s','Processes','Explicit session'],rows.map(x=>[x.pid,x.cpu_pct==null?'N/A':fmt(x.cpu_pct)+'%',bytes(x.rss_bytes),bytes(x.read_bps),bytes(x.write_bps),x.processes,x.session_id||'unassigned'])):el('p','目前未偵測到 codex / codex.exe 程序。'));
+const select=$('sessions'),sessions=data.sessions||[],ids=sessions.map(s=>s.id);if(!ids.includes(selected))selected=ids[0]||'';if(JSON.stringify(ids)!==select.dataset.ids){select.replaceChildren(...sessions.map(s=>{const o=el('option',s.id+' · '+s.last_state);o.value=s.id;return o}));select.dataset.ids=JSON.stringify(ids)}select.value=selected;drawSession();
+const ot=$('otel');ot.replaceChildren();const ev=(data.telemetry||[]).filter(x=>!x.session_id||x.session_id===selected),retry=ev.filter(x=>x.attempt>1).length;const summary=Object.entries(ev.reduce((a,e)=>{if(e.duration_ms!=null){const v=a[e.event]||(a[e.event]=[0,0]);v[0]++;v[1]+=e.duration_ms}return a},{}));ot.append(cards([['Recent matching events',ev.length],['Retry events (attempt > 1)',retry]]),table(['Event','Count with duration','Mean ms'],summary.map(([k,v])=>[k,v[0],fmt(v[1]/v[0])])));
+ot.append(table(['Time','Event','Duration ms','Attempt','Input / output / reasoning','Session'],ev.slice(-30).reverse().map(e=>[clock(e.time),e.event,fmt(e.duration_ms),fmt(e.attempt),[e.input_token_count,e.output_token_count,e.reasoning_token_count].map(fmt).join(' / '),e.session_id||'unassigned'])));
+const logs=$('logs');logs.replaceChildren(table(['Time','Event'],(data.log_events||[]).slice().reverse().map(e=>[clock(e.time),e.event])));
+}
+$('sessions').addEventListener('change',e=>{selected=e.target.value;drawSession()});
+async function poll(){try{const r=await fetch('/api/snapshot',{cache:'no-store'});if(!r.ok)throw Error();data=await r.json();draw()}catch{$('status').textContent='Monitor disconnected; retrying';$('status').className='warn'}finally{setTimeout(poll,1000)}}poll();
+</script></html>

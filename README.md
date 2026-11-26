@@ -2,7 +2,7 @@
 
 Windows 本機的 Codex CLI Runtime Observability 工具。
 
-> 專案狀態：初始開發規格，尚未實作。
+> 專案狀態：v0.1 首版實作。以下保留原始規格；實際能力與限制以末尾的使用方式及實作狀態為準。
 
 ## 目標
 
@@ -70,3 +70,52 @@ Windows 本機的 Codex CLI Runtime Observability 工具。
 ## 開發原則
 
 先完成可運行的核心監控與 Dashboard，再擴充診斷功能。保留未來支援其他 Agent CLI 的 adapter 介面，但首版聚焦 Codex CLI。
+
+
+## v0.1 使用方式
+
+Windows PowerShell，Python 3.10 以上：
+
+    git clone https://github.com/caseykcc0124/Codex-Runtime-Monitor.git
+    cd Codex-Runtime-Monitor
+    powershell -ExecutionPolicy Bypass -File .\monitor.ps1
+
+開啟 http://127.0.0.1:8765 。已執行的 Codex 不用重啟。首次啟動建立 .venv 並安裝套件。若瀏覽器比服務先開啟，重新整理即可。Ctrl+C 停止監控。
+
+指定不同 Codex Home 或 port：
+
+    .\monitor.ps1 -CodexHome "C:\Users\yourname\.codex" -Port 8765 -Sessions 50
+
+亦可直接執行：
+
+    python -m pip install -r requirements.txt
+    python monitor.py --port 8765
+    python -m unittest discover -s tests -v
+
+### 可選：啟用本機 OTLP
+
+若需要實際 API 請求完成事件的耗時，而非只看 JSONL 推估，先啟動 Monitor，再依已安裝 Codex 版本的設定 schema，在 config.toml 合併以下設定（不要重複建立 [otel] 區塊）：
+
+    [otel]
+    log_user_prompt = false
+    exporter = { otlp-http = { endpoint = "http://127.0.0.1:8765/v1/logs", protocol = "binary" } }
+
+重新啟動 Codex 才會採用 exporter。不同版本可能使用不同 protocol 名稱或事件 schema，請先確認本機版本文件；Monitor 接受 OTLP HTTP protobuf 或 JSON logs，不接受 gRPC、metrics、traces。若目前已配置公司或其他 exporter，勿直接覆蓋，請依環境政策安排。請勿把 endpoint 改成外部地址。
+
+即使 log_user_prompt=false，部分 Codex 版本仍可能把工具輸入及輸出送到本機 receiver。Monitor 只保留允許的事件名稱、時間、數字及 UUID，不存 raw payload，不寫入磁碟。不提供外部存取。若環境不允許接收這類內容，請保持 exporter 關閉。
+
+參考 Codex 原始碼：https://github.com/openai/codex/tree/main/codex-rs/otel
+
+### 實作狀態與限制
+
+- Session JSONL 增量解析，預設最近 50 份 rollout；每 5 秒重新掃描，每輪約 1 秒更新。過大的單行跳過並顯示解析錯誤。歷史讀取尚未完成時顯示 backlog。
+- 使用工具 begin/end、turn started/completed 及 token_count 事件。API Waiting 為回合內未觀測到工具活動時的推估；真正 API 時間以收到的 OTLP 完成事件為準，不是伺服器純推理時間。新版本 token_usage_record 的不同 schema 可能不包含可用累計欄位。
+- 多工具同時執行時按 Blocked、Compaction、Local、Tool、Coordination 優先級分配互斥時間，避免重複計入。比例排除 Idle。未完成區段最多外推 120 秒，過舊狀態顯示 Unknown。回合可能仍然在執行，不能由過舊事件證明阻塞。
+- CPU 百分比以單核心 100% 計，包含可讀取的子程序；RAM 為 RSS 加總，Disk I/O 為 OS 提供的讀寫計數差值。短暫子程序可能在取樣間隔中漏掉，權限不足時顯示 N/A 或不完整。Windows 的 I/O 計數可能包含非磁碟 I/O。
+- 程序樹與 Session 分開呈現；只在 resume 指令含明確 UUID 時建立關聯，不猜測其他程序與 Session 的配對。Session 列表含歷史，不代表都還在執行。
+- 工具呼叫次數按事件類型計算，不跨來源合計；重複呼叫用僅存在記憶體的命令／參數指紋計數，重複測試採常見測試命令比對。不是完整工作流去重分析。
+- OTLP 保留最近 5,000 筆允許事件，Dashboard 顯示最近 500 筆內與選取 Session 相符或未分配的事件；Retry 指標為這個視窗內 attempt > 1 的事件數，不是完整 Session 重試總數。沒有 OTLP 時保持未知。
+- Context compaction 完成標記可能重複，未有 begin 時不能重建耗時。Approval 事件及 Subagent 依可取得的舊版／新版相容事件辨識，未支援所有版本；Network Waiting 暫不獨立分類，避免誤判。
+- Token 顯示累計快照及最近上報時間，cached input 與 reasoning 為子集合，不重複加總。首版尚未提供跨 Session Token 趨勢圖、持久化統計或自動 benchmark。
+- 資料只在記憶體保留，關閉即清除監控快照；原始 Codex 日誌不修改。HTTP 僅綁定 loopback 並限制 Host/Origin，無外部資源或模型請求。
+- 測試 fixture 為合成資料，僅用於單元測試；Dashboard 不含示範數據。GitHub Actions 提供 Windows / Linux、Python 3.10 / 3.12 的測試矩陣。仍需 Windows 上真實 Codex session 的端到端驗證。
